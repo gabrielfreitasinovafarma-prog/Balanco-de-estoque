@@ -111,7 +111,7 @@ textarea{width:100%;height:140px;background:var(--bg);border:1.5px solid var(--l
    <label>Qtd por bip <input id="step" type="number" min="1" value="1" style="width:70px"></label>
   </div>
   <button class="btn sec" id="autob" style="margin-top:12px;width:100%"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 012-2h2M17 3h2a2 2 0 012 2v2M21 17v2a2 2 0 01-2 2h-2M7 21H5a2 2 0 01-2-2v-2"/><path d="M8 8h3v3H8zM13 8h3v3h-3zM8 13h3v3H8zM14 14h2v2h-2z"/></svg>Lote e validade automático</button>
-  <p class="mut" style="margin:8px 0 0">Lê o código DataMatrix ou GS1-128 da embalagem (comum em medicamentos). Código de barras comum (EAN) só identifica o produto, sem lote e validade.</p>
+  <p class="mut" style="margin:8px 0 0">Lê o código DataMatrix ou GS1-128 da embalagem. Se o lote e a validade estiverem só escritos, bipe o produto e toque em Ler texto para fotografar a embalagem.</p>
   <p class="mut" id="hint" style="margin:8px 0 0"></p>
  </div>
  <div id="card"></div>
@@ -157,7 +157,7 @@ textarea{width:100%;height:140px;background:var(--bg);border:1.5px solid var(--l
 </section>
 </main>
 
-<div id="cam" hidden><video id="vid" playsinline muted></video><div class="frame"><i></i></div><div class="ctop" id="ctop">Aponte para o código de barras</div><div class="cbot"><div id="camlast">Aguardando leitura…</div><button class="btn" id="camx">Fechar</button></div></div>
+<div id="cam" hidden><video id="vid" playsinline muted></video><div class="frame"><i></i></div><div class="ctop" id="ctop">Aponte para o código de barras</div><div class="cbot"><div id="camlast">Aguardando leitura…</div><button class="btn" id="readb" hidden>Ler texto</button><button class="btn sec" id="camx" style="color:#fff;border-color:#fff">Fechar</button></div></div>
 
 <script>
 const $=s=>document.querySelector(s);
@@ -179,6 +179,7 @@ async function init(){
  }catch(e){db=null;msg('Sem armazenamento local: os dados serão perdidos ao fechar a página. Exporte antes de sair.',1)}
  stats();renderPL();renderCL();$('#scan').focus();
  try{dl=await window.claude.use('downloads')}catch(e){dl=null}
+ try{const s=await window.claude.use('sample');const l=s&&await s.limits();if(s&&l&&l.images)smp=s}catch(e){smp=null}
 }
 
 /* ---------- utilitários de tela ---------- */
@@ -229,17 +230,18 @@ function scanGS1(g){
  stats();renderCard();renderCL();
 }
 
+const qk=()=>quick()&&!(autoMode&&!$('#cam').hidden);
 function scan(v){
  v=v.trim();if(!v)return;
  {const g=parseGS1(v);if(g)return scanGS1(g)}
  const code=P.has(v)?v:Z.get(nz(v)),p=P.get(code);
  if(!p){commitPending();cur={code:v,unknown:true};beep(false);if(!$('#cam').hidden)closeCam();return renderCard()}
- if(cur&&cur.code===code&&cur.pend&&!quick()){cur.qty+=step();beep();const f=$('#f-qty');if(f)f.value=cur.qty;return}
+ if(cur&&cur.code===code&&cur.pend&&!qk()){cur.qty+=step();beep();const f=$('#f-qty');if(f)f.value=cur.qty;return}
  commitPending();beep();
  const mine=[...C.values()].filter(c=>c.code===code).sort((a,b)=>b.t-a.t);
- const l=quick()&&mine[0]?mine[0]:p.b.length===1?{lote:p.b[0][0],venc:p.b[0][1],fab:''}:{lote:'',fab:'',venc:''};
+ const l=qk()&&mine[0]?mine[0]:p.b.length===1?{lote:p.b[0][0],venc:p.b[0][1],fab:''}:{lote:'',fab:'',venc:''};
  cur={code,lote:l.lote||'',fab:l.fab||'',venc:l.venc||'',qty:0,pend:false};
- if(quick())addCount(code,cur.lote,cur.fab,cur.venc,step());else{cur.qty=step();cur.pend=true}
+ if(qk())addCount(code,cur.lote,cur.fab,cur.venc,step());else{cur.qty=step();cur.pend=true}
  stats();renderCard();renderCL();
 }
 function commitPending(){
@@ -376,6 +378,57 @@ document.querySelector('nav').addEventListener('click',e=>{if(e.target.dataset.t
 addEventListener('pagehide',commitPending);
 document.addEventListener('click',e=>{if(tab==='contar'&&!e.target.closest('input,button,textarea,tr,label'))$('#scan').focus()});
 
+
+/* ---------- lote e validade escritos na embalagem ---------- */
+let smp=null,busy=false;
+const pad2=n=>String(n).padStart(2,'0');
+function fmtD(d,mo,y,first){y=String(y);if(y.length===2)y='20'+y;y=+y;if(mo<1||mo>12||y<2000||y>2099)return '';if(!d)d=first?1:new Date(y,mo,0).getDate();if(d<1||d>31)return '';return pad2(d)+'/'+pad2(mo)+'/'+y}
+function normDate(s,first){
+ if(!s)return '';s=String(s).trim().toUpperCase();
+ const M={JAN:1,FEV:2,FEB:2,MAR:3,ABR:4,APR:4,MAI:5,MAY:5,JUN:6,JUL:7,AGO:8,AUG:8,SET:9,SEP:9,OUT:10,OCT:10,NOV:11,DEZ:12,DEC:12};
+ let m=s.match(/^([A-Z]{3})[\/.\- ]?(\d{2,4})$/);if(m&&M[m[1]])return fmtD(0,M[m[1]],m[2],first);
+ m=s.match(/^(\d{1,2})[\/.\- ](\d{1,2})[\/.\- ](\d{2,4})$/);if(m)return fmtD(+m[1],+m[2],m[3],first);
+ m=s.match(/^(\d{1,2})[\/.\- ](\d{2,4})$/);if(m)return fmtD(0,+m[1],m[2],first);
+ return '';
+}
+function parseLabel(t){
+ t=String(t).toUpperCase();
+ const D='(\\d{1,2}[\\/.\\- ]\\d{1,2}[\\/.\\- ]\\d{2,4}|\\d{1,2}[\\/.\\- ]\\d{2,4}|[A-Z]{3}[\\/.\\- ]?\\d{2,4})';
+ const get=k=>{const m=t.match(new RegExp('(?:'+k+')\\.?\\s*[:.\\-]?\\s*'+D));return m?m[1]:''};
+ const lm=t.match(/(?:LOTE|LOT|BATCH)\s*[:.\-]?\s*([A-Z0-9][A-Z0-9\-\/]{2,19})/);
+ return {lote:lm?lm[1]:'',venc:normDate(get('VAL(?:IDADE)?|VENC(?:IMENTO)?|VCTO|VTO|EXP(?:IRY)?|USE BY|BEST BEFORE')),fab:normDate(get('FAB(?:RICA[CÇ][AÃ]O)?|MFG|MFD'),true)};
+}
+const loadScript=u=>new Promise((ok,no)=>{const s=document.createElement('script');s.src=u;s.onload=ok;s.onerror=no;document.head.appendChild(s)});
+async function viaClaude(blob){
+ const r=await smp('Esta foto mostra a embalagem de um produto. Encontre o número do lote, a data de fabricação e a data de validade que estão escritos nela. Responda somente com JSON, sem texto extra, neste formato: {"lote":"","fabricacao":"","validade":""}. Use datas no formato dd/mm/aaaa. Se houver só mês e ano, escreva mm/aaaa. Use texto vazio para o que não aparecer ou não estiver legível. Não invente valores.',{images:[blob],modelTier:'quick',cache:false});
+ const m=String(r.text).match(/\{[\s\S]*\}/);if(!m)throw 0;const j=JSON.parse(m[0]);
+ return {lote:String(j.lote||'').trim().slice(0,30),venc:normDate(j.validade),fab:normDate(j.fabricacao,true)};
+}
+async function viaOcr(cv){
+ if(!window.Tesseract)await loadScript('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js');
+ const r=await Tesseract.recognize(cv,'eng');return parseLabel(r.data.text);
+}
+async function readText(){
+ const say=(t,s)=>{$('#camlast').innerHTML='<span></span><small></small>';$('#camlast').firstChild.textContent=t;$('#camlast small').textContent=s||''};
+ if(busy)return;
+ if(!cur||cur.unknown||!P.has(cur.code))return say('Bipe o produto primeiro','Aponte para o código de barras e depois toque em Ler texto.');
+ const v=$('#vid');if(!v.videoWidth)return;
+ const sc=Math.min(1,1600/v.videoWidth),cv=document.createElement('canvas');cv.width=Math.round(v.videoWidth*sc);cv.height=Math.round(v.videoHeight*sc);
+ cv.getContext('2d').drawImage(v,0,0,cv.width,cv.height);
+ busy=true;$('#readb').disabled=true;say('Lendo o texto da embalagem…','Mantenha o celular parado.');
+ try{
+  const r=smp?await viaClaude(await new Promise(ok=>cv.toBlob(ok,'image/jpeg',.88))):await viaOcr(cv);
+  if(!r||(!r.lote&&!r.venc&&!r.fab)){say('Não consegui ler lote e validade','Aproxime, melhore a luz e toque em Ler texto de novo.')}
+  else{
+   if(!cur.pend){cur.pend=true;cur.qty=step();cur.lote=cur.fab=cur.venc=''}
+   if(r.lote)cur.lote=r.lote;if(r.venc)cur.venc=r.venc;if(r.fab)cur.fab=r.fab;cur.auto=true;
+   busy=false;$('#readb').disabled=false;closeCam();stats();renderCard();msg('Lido da embalagem. Confira antes de registrar.');return;
+  }
+ }catch(e){say('Leitura de texto indisponível','Digite o lote e a validade manualmente.')}
+ busy=false;$('#readb').disabled=false;
+}
+$('#readb').addEventListener('click',readText);
+
 let stream,loop,zr,camLast='',camT=0,autoMode=false;
 function camShow(c,warn){
  const p=P.get(c);let t=p?p.desc:'Não cadastrado',s=c;
@@ -385,18 +438,18 @@ function camShow(c,warn){
 }
 function onCode(c){
  c=String(c||'').trim();const n=Date.now();
- if(!c||(c===camLast&&n-camT<1800))return;camLast=c;camT=n;
+ if(busy||!c||(c===camLast&&n-camT<1800))return;camLast=c;camT=n;
  const g=parseGS1(c);scan(c);
  if($('#cam').hidden)return;
  if(autoMode&&g){closeCam();return}
  camShow(cur&&!cur.unknown?cur.code:c,autoMode&&!g);
 }
 async function openCam(auto){
- autoMode=auto;$('#ctop').textContent=auto?'Aponte para o código com lote e validade (DataMatrix ou GS1-128)':'Aponte para o código de barras';
+ autoMode=auto;$('#ctop').textContent=auto?'Leia o código do produto. Lote e validade escritos? Toque em Ler texto.':'Aponte para o código de barras';$('#readb').hidden=!auto;
  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)return msg('Este navegador não permite abrir a câmera aqui. Use um leitor de código de barras.',1);
  $('#cam').hidden=false;$('#camlast').textContent='Aguardando leitura…';camLast='';
  try{
-  const vid=$('#vid'),cons={video:{facingMode:{ideal:'environment'},width:{ideal:1280}}};
+  const vid=$('#vid'),cons={video:{facingMode:{ideal:'environment'},width:{ideal:1920}}};
   if('BarcodeDetector' in window){
    stream=await navigator.mediaDevices.getUserMedia(cons);vid.srcObject=stream;await vid.play();
    const det=new BarcodeDetector();
