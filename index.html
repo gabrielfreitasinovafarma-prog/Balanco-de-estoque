@@ -84,6 +84,8 @@ textarea{width:100%;height:140px;background:var(--bg);border:1.5px solid var(--l
 @media (prefers-reduced-motion:reduce){.frame i{animation:none;top:50%}}
 .ctop{position:absolute;top:calc(env(safe-area-inset-top,0px) + 16px);left:0;right:0;text-align:center;color:#fff;font-weight:600}
 .cbot{position:absolute;left:12px;right:12px;bottom:calc(env(safe-area-inset-bottom,0px) + 16px);background:rgba(10,20,27,.9);color:#fff;border-radius:16px;padding:14px;display:flex;gap:12px;align-items:center}
+.auto input{background:var(--ok);border-color:var(--ac)}
+.note{color:var(--ac);font-weight:600;margin:0 0 10px}
 #camlast{flex:1;min-width:0;font-weight:600}
 #camlast small{display:block;font-weight:500;opacity:.75}
 </style>
@@ -108,6 +110,8 @@ textarea{width:100%;height:140px;background:var(--bg);border:1.5px solid var(--l
    <label><input type="checkbox" id="quick"> Contagem rápida (+1 a cada bip)</label>
    <label>Qtd por bip <input id="step" type="number" min="1" value="1" style="width:70px"></label>
   </div>
+  <button class="btn sec" id="autob" style="margin-top:12px;width:100%"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 012-2h2M17 3h2a2 2 0 012 2v2M21 17v2a2 2 0 01-2 2h-2M7 21H5a2 2 0 01-2-2v-2"/><path d="M8 8h3v3H8zM13 8h3v3h-3zM8 13h3v3H8zM14 14h2v2h-2z"/></svg>Lote e validade automático</button>
+  <p class="mut" style="margin:8px 0 0">Lê o código DataMatrix ou GS1-128 da embalagem (comum em medicamentos). Código de barras comum (EAN) só identifica o produto, sem lote e validade.</p>
   <p class="mut" id="hint" style="margin:8px 0 0"></p>
  </div>
  <div id="card"></div>
@@ -153,7 +157,7 @@ textarea{width:100%;height:140px;background:var(--bg);border:1.5px solid var(--l
 </section>
 </main>
 
-<div id="cam" hidden><video id="vid" playsinline muted></video><div class="frame"><i></i></div><div class="ctop">Aponte para o código de barras</div><div class="cbot"><div id="camlast">Aguardando leitura…</div><button class="btn" id="camx">Fechar</button></div></div>
+<div id="cam" hidden><video id="vid" playsinline muted></video><div class="frame"><i></i></div><div class="ctop" id="ctop">Aponte para o código de barras</div><div class="cbot"><div id="camlast">Aguardando leitura…</div><button class="btn" id="camx">Fechar</button></div></div>
 
 <script>
 const $=s=>document.querySelector(s);
@@ -196,8 +200,38 @@ function setQty(id,q){const c=C.get(id);if(!c)return;if(!(q>0)){C.delete(id);tx(
 const step=()=>Math.max(1,parseInt($('#step').value)||1);
 const quick=()=>$('#quick').checked;
 
+
+/* ---------- GS1: lote e validade pelo código ---------- */
+function ymd(s){const y=2000+ +s.slice(0,2),m=+s.slice(2,4);let d=+s.slice(4,6);if(m<1||m>12)return '';if(!d)d=new Date(y,m,0).getDate();return String(d).padStart(2,'0')+'/'+String(m).padStart(2,'0')+'/'+y}
+function parseGS1(s){
+ s=String(s).replace(/^\][A-Za-z]\d/,'');
+ if(/^\(\d{2,4}\)/.test(s))s=s.replace(/\((\d{2,4})\)/g,(m,a,o)=>(o?'\x1d':'')+a);
+ if(!/^01\d{14}/.test(s)||s.length<17)return null;
+ const fx={'00':18,'01':14,'02':14,'11':6,'12':6,'13':6,'15':6,'16':6,'17':6},o={};let i=0;
+ while(i<s.length){
+  if(s[i]==='\x1d'){i++;continue}
+  const a=s.slice(i,i+2);i+=2;
+  if(fx[a]){o[a]=s.slice(i,i+fx[a]);i+=fx[a]}
+  else if(/^(10|21|30|37|9\d)$/.test(a)){const mx=a==='10'||a==='21'?20:a==='30'||a==='37'?8:90;let j=i;while(j<s.length&&s[j]!=='\x1d'&&j-i<mx)j++;o[a]=s.slice(i,j);i=j}
+  else break}
+ if(!o['01'])return null;
+ return {gtin:o['01'],lote:(o['10']||'').trim(),venc:o['17']?ymd(o['17']):o['15']?ymd(o['15']):'',fab:o['11']?ymd(o['11']):''};
+}
+function scanGS1(g){
+ const d=g.gtin,code=Z.get(nz(d))||(d[0]!=='0'?Z.get(nz(d.slice(1))):null);
+ if(!code){commitPending();cur={code:d.replace(/^0/,''),unknown:true,gs:g};beep(false);if(!$('#cam').hidden)closeCam();return renderCard()}
+ beep();
+ const fresh=()=>{commitPending();cur={code,lote:'',fab:'',venc:'',qty:step(),pend:true}};
+ if(cur&&cur.code===code&&cur.pend){
+  if(cur.auto){if(cur.lote===g.lote&&cur.venc===g.venc)cur.qty+=step();else fresh()}
+ }else fresh();
+ cur.lote=g.lote;cur.venc=g.venc;cur.fab=g.fab;cur.auto=true;
+ stats();renderCard();renderCL();
+}
+
 function scan(v){
  v=v.trim();if(!v)return;
+ {const g=parseGS1(v);if(g)return scanGS1(g)}
  const code=P.has(v)?v:Z.get(nz(v)),p=P.get(code);
  if(!p){commitPending();cur={code:v,unknown:true};beep(false);if(!$('#cam').hidden)closeCam();return renderCard()}
  if(cur&&cur.code===code&&cur.pend&&!quick()){cur.qty+=step();beep();const f=$('#f-qty');if(f)f.value=cur.qty;return}
@@ -211,7 +245,7 @@ function scan(v){
 function commitPending(){
  if(!cur||!cur.pend||!(cur.qty>0))return;
  addCount(cur.code,cur.lote.trim(),cur.fab,cur.venc,cur.qty);
- cur.pend=false;cur.qty=0;cur.lote=cur.fab=cur.venc='';
+ cur.pend=false;cur.auto=false;cur.qty=0;cur.lote=cur.fab=cur.venc='';
  stats();renderCard();renderCL();msg('Registrado');
 }
 function renderCard(){
@@ -225,13 +259,13 @@ function renderCard(){
  const mine=[...C.values()].filter(c=>c.code===cur.code).sort((a,b)=>b.t-a.t);
  const tot=mine.reduce((s,c)=>s+c.qty,0),qk=quick();
  el.innerHTML=`<div class="pn prod"><div class="ph"><div><div class="pd">${esc(p.desc)}</div><div class="mut mono">${esc(p.code)}</div></div><div class="big"><b>${nf(tot)}</b><span>contados</span></div></div>
- <div class="g4">
+ <div class="g4${cur.auto?' auto':''}">
   <div><label for="f-lote">Lote</label><input id="f-lote" data-f="lote" list="bl" value="${esc(cur.lote)}" autocomplete="off"><datalist id="bl">${p.b.filter(b=>b[0]).map(b=>`<option value="${esc(b[0])}">${esc(b[1])}</option>`).join('')}</datalist></div>
   <div><label for="f-fab">Fabricação</label><input id="f-fab" data-f="fab" data-mask inputmode="numeric" placeholder="dd/mm/aaaa" value="${esc(cur.fab)}"></div>
   <div><label for="f-venc">Validade</label><input id="f-venc" data-f="venc" data-mask inputmode="numeric" placeholder="dd/mm/aaaa" value="${esc(cur.venc)}"></div>
-  ${qk?'':`<div><label for="f-qty">Quantidade</label><input id="f-qty" data-f="qty" type="number" min="1" value="${cur.qty||''}"></div>`}
+  ${qk&&!cur.pend?'':`<div><label for="f-qty">Quantidade</label><input id="f-qty" data-f="qty" type="number" min="1" value="${cur.qty||''}"></div>`}
  </div>
- ${qk?'<p class="mut">Contagem rápida: cada bip soma na combinação de lote e validade acima.</p>':'<button class="btn" data-a="commit">Registrar</button> <span class="mut">Bipe de novo o mesmo produto para somar, ou aperte Enter para registrar.</span>'}
+ ${qk&&!cur.pend?'<p class="mut">Contagem rápida: cada bip soma na combinação de lote e validade acima.</p>':(cur.auto?'<p class="note">Lote e validade preenchidos pelo código lido. Confira e toque em Registrar.</p>':'')+'<button class="btn" data-a="commit">Registrar</button> <span class="mut">Bipe de novo o mesmo produto para somar, ou aperte Enter para registrar.</span>'}
  ${mine.length?`<div class="sc" style="margin-top:12px"><table><tr><th>Lote</th><th>Fabr.</th><th>Validade</th><th>Qtd</th><th></th></tr>${mine.map(c=>`<tr class="k" data-use="${esc(c.id)}"><td>${esc(c.lote)||'—'}</td><td>${esc(c.fab)||'—'}</td><td>${esc(c.venc)||'—'}</td><td class="n"><span class="q"><button data-a="dec" data-id="${esc(c.id)}" aria-label="Diminuir">−</button><input data-a="set" data-id="${esc(c.id)}" type="number" value="${c.qty}"><button data-a="inc" data-id="${esc(c.id)}" aria-label="Aumentar">+</button></span></td><td><button class="btn wr" data-a="del" data-id="${esc(c.id)}">Remover</button></td></tr>`).join('')}</table></div>`:''}</div>`;
 }
 $('#card').addEventListener('input',e=>{const f=e.target.dataset.f;if(!f||!cur)return;cur[f]=f==='qty'?parseInt(e.target.value)||0:e.target.value});
@@ -251,7 +285,7 @@ $('#card').addEventListener('click',e=>{
 });
 function addUnknown(){
  const d=$('#nd').value.trim();if(!d){msg('Informe a descrição.',1);return}
- const code=cur.code;savePs([{code,desc:d.toUpperCase(),b:[]}]);cur=null;scan(code);$('#scan').focus();
+ const code=cur.code;const gs=cur.gs;savePs([{code,desc:d.toUpperCase(),b:[]}]);cur=null;if(gs)scanGS1(gs);else scan(code);$('#scan').focus();
 }
 
 $('#scan').addEventListener('keydown',e=>{if(e.key!=='Enter')return;e.preventDefault();const v=e.target.value;e.target.value='';if(v.trim())scan(v);else commitPending()});
@@ -342,18 +376,23 @@ document.querySelector('nav').addEventListener('click',e=>{if(e.target.dataset.t
 addEventListener('pagehide',commitPending);
 document.addEventListener('click',e=>{if(tab==='contar'&&!e.target.closest('input,button,textarea,tr,label'))$('#scan').focus()});
 
-let stream,loop,zr,camLast='',camT=0;
-function camShow(c){
+let stream,loop,zr,camLast='',camT=0,autoMode=false;
+function camShow(c,warn){
  const p=P.get(c);let t=p?p.desc:'Não cadastrado',s=c;
- if(p){let u=0;C.forEach(x=>{if(x.code===c)u+=x.qty});s=c+' · '+(cur&&cur.pend?'a registrar: '+cur.qty:'contados: '+nf(u))}
+ if(p){let u=0;C.forEach(x=>{if(x.code===c)u+=x.qty});s=c+' · '+(cur&&cur.pend?'a registrar: '+cur.qty:'contados: '+nf(u));if(cur&&cur.auto)s+=' · lote '+(cur.lote||'—')+' · val '+(cur.venc||'—')}
+ if(warn)s='Este código não traz lote e validade. '+s;
  $('#camlast').innerHTML='<span></span><small></small>';$('#camlast').firstChild.textContent=t;$('#camlast small').textContent=s;
 }
 function onCode(c){
  c=String(c||'').trim();const n=Date.now();
  if(!c||(c===camLast&&n-camT<1800))return;camLast=c;camT=n;
- scan(c);if(!$('#cam').hidden)camShow(c);
+ const g=parseGS1(c);scan(c);
+ if($('#cam').hidden)return;
+ if(autoMode&&g){closeCam();return}
+ camShow(cur&&!cur.unknown?cur.code:c,autoMode&&!g);
 }
-$('#camb').addEventListener('click',async()=>{
+async function openCam(auto){
+ autoMode=auto;$('#ctop').textContent=auto?'Aponte para o código com lote e validade (DataMatrix ou GS1-128)':'Aponte para o código de barras';
  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)return msg('Este navegador não permite abrir a câmera aqui. Use um leitor de código de barras.',1);
  $('#cam').hidden=false;$('#camlast').textContent='Aguardando leitura…';camLast='';
  try{
@@ -364,13 +403,14 @@ $('#camb').addEventListener('click',async()=>{
    loop=setInterval(async()=>{try{const r=await det.detect(vid);if(r.length)onCode(r[0].rawValue)}catch(x){}},200);
   }else if(window.ZXing){
    const Z_=ZXing,h=new Map();
-   h.set(Z_.DecodeHintType.POSSIBLE_FORMATS,[Z_.BarcodeFormat.EAN_13,Z_.BarcodeFormat.EAN_8,Z_.BarcodeFormat.UPC_A,Z_.BarcodeFormat.UPC_E,Z_.BarcodeFormat.CODE_128,Z_.BarcodeFormat.CODE_39,Z_.BarcodeFormat.ITF]);
+   h.set(Z_.DecodeHintType.POSSIBLE_FORMATS,[Z_.BarcodeFormat.EAN_13,Z_.BarcodeFormat.EAN_8,Z_.BarcodeFormat.UPC_A,Z_.BarcodeFormat.UPC_E,Z_.BarcodeFormat.CODE_128,Z_.BarcodeFormat.CODE_39,Z_.BarcodeFormat.ITF,Z_.BarcodeFormat.DATA_MATRIX,Z_.BarcodeFormat.QR_CODE]);
    h.set(Z_.DecodeHintType.TRY_HARDER,true);
    zr=new Z_.BrowserMultiFormatReader(h,150);
    await zr.decodeFromConstraints(cons,vid,r=>{if(r)onCode(r.getText())});
   }else throw 0;
  }catch(x){closeCam();msg('Não foi possível abrir a câmera. Permita o acesso à câmera no navegador ou use um leitor de código de barras.',1)}
-});
+}
+$('#camb').addEventListener('click',()=>openCam(false));$('#autob').addEventListener('click',()=>openCam(true));
 function closeCam(){
  clearInterval(loop);loop=null;
  try{if(zr)zr.reset()}catch(x){}zr=null;
